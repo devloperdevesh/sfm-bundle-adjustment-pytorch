@@ -1,106 +1,404 @@
-# Multiview SfM: camera poses and 3D points from photos
 
-[![tests](https://github.com/devloperdevesh/multiview-sfm-devloperdevesh/actions/workflows/test.yml/badge.svg)](https://github.com/devloperdevesh/multiview-sfm-devloperdevesh/actions/workflows/test.yml)
+# Multiview Structure-from-Motion (SfM) with PyTorch Bundle Adjustment
 
-Incremental Structure-from-Motion with **two bundle adjustment solvers**: a SciPy baseline, and a
-Levenberg-Marquardt solver written in PyTorch with analytic Jacobians and a Schur complement.
+**A research-oriented 3D Computer Vision project for estimating camera poses and reconstructing sparse 3D scene geometry from multiple images.**
+
+[![Tests](https://github.com/devloperdevesh/sfm-bundle-adjustment-pytorch/actions/workflows/test.yml/badge.svg)](https://github.com/devloperdevesh/sfm-bundle-adjustment-pytorch/actions/workflows/test.yml)
+
+This project implements an incremental **Structure-from-Motion (SfM)** pipeline with two bundle adjustment solvers:
+
+- **SciPy:** Sparse nonlinear least-squares optimization baseline.
+- **PyTorch:** Custom Levenberg–Marquardt optimizer with analytical Jacobians, robust Huber loss, and Schur complement reduction.
+
+The primary objective is to understand, implement, and evaluate the mathematical foundations of multi-view geometry and nonlinear optimization through practical 3D reconstruction experiments.
+
+**Core Technologies:** Python · PyTorch · SciPy · NumPy · OpenCV · Multi-view Geometry · 3D Reconstruction
+
+---
+
+## 1. Project Overview
+
+Recovering 3D scene structure from multiple 2D images requires estimating camera positions, orientations, and corresponding 3D landmarks.
+
+This project addresses that problem through an incremental reconstruction pipeline that combines feature extraction, geometric correspondence estimation, camera registration, triangulation, and bundle adjustment.
+
+A central contribution is the implementation of a custom PyTorch bundle adjustment solver, translating the underlying optimization mathematics into working code.
+
+## 2. Reconstruction Pipeline
 
 ```mermaid
-flowchart LR
-    A[Ordered photos + K] --> B[SIFT + ratio test]
-    B --> C[Essential matrix<br/>two-view init]
-    C --> D[PnP + RANSAC<br/>add camera]
-    D --> E[Triangulate + filter<br/>depth, error, parallax]
-    E --> D
-    E --> F[Bundle adjustment<br/>SciPy or PyTorch]
-    F --> G[Poses + coloured PLY]
+flowchart TD
+    A["Input Images + Camera Intrinsics"] --> B["SIFT Feature Extraction"]
+    B --> C["Feature Matching + Ratio Test"]
+    C --> D["Essential Matrix Estimation"]
+    D --> E["Two-View Initialization"]
+    E --> F["PnP + RANSAC Camera Registration"]
+    F --> G["3D Point Triangulation"]
+    G --> H["Geometric Filtering"]
+    H --> I["Bundle Adjustment"]
+    I --> J["Optimized Camera Poses"]
+    I --> K["Sparse 3D Point Cloud"]
+    H --> F
 ```
 
-## The maths
+## 3. Technical Implementation
 
-Bundle adjustment minimises robust reprojection error over poses (R, t) and points X:
+### 3.1 Incremental Structure-from-Motion
 
-$$\min_{\{R_i,t_i\},\{X_j\}} \sum_{(i,j)} \rho\left(\lVert \pi(K(R_iX_j+t_i)) - x_{ij} \rVert\right)$$
+Implemented an incremental multi-view reconstruction pipeline with:
 
-- **Update on SO(3):** R ← exp([ω]×) R, so the Jacobian of the camera point is [−[RX]× | I] for (ω, δt).
-- **Robust loss:** Huber, solved by iteratively reweighted least squares.
-- **Schur complement:** the normal equations are [[U, W], [Wᵀ, V]] [δc, δp] = −[g_c, g_p].
-  V is block diagonal (3×3 per point), so solve (U − W V⁻¹ Wᵀ) δc = −(g_c − W V⁻¹ g_p),
-  then back-substitute δp = −V⁻¹ (g_p + Wᵀ δc). The dense solve scales with cameras, not points.
-- **Gauge:** camera 0 is fixed. Global scale is unobservable and is left to LM damping.
+- SIFT-based feature extraction and descriptor matching.
+- Ratio-test filtering for feature correspondence selection.
+- Essential Matrix estimation for relative camera geometry.
+- Two-view initialization for recovering initial camera poses.
+- Perspective-n-Point (PnP) with RANSAC for incremental camera registration.
+- Triangulation of corresponding image features into 3D landmarks.
+- Geometric filtering based on depth, reprojection error, and parallax.
+- Export of reconstructed sparse point clouds in PLY format.
 
-Code: [`mvrecon/bundle_torch.py`](mvrecon/bundle_torch.py). Jacobians are tested against finite differences.
+### 3.2 Custom PyTorch Bundle Adjustment
 
-## Results on real image sets (SciPy solver)
+Implemented a custom Levenberg–Marquardt (LM) bundle adjustment solver using PyTorch.
 
-SIFT at half resolution, 4000 features per image, 1 CPU core.
+Unlike simply calling an existing optimization routine, the implementation focuses on the mathematical structure of the optimization problem.
 
-| dataset | cameras | points | RMSE before BA (px) | RMSE after BA (px) | time (s) |
-|---|---|---|---|---|---|
-| GustavIIAdolf | 57/57 | 18781 | 0.858 | 0.444 | 69 |
-| Herz-Jesus-P8 | 8/8 | 3755 | 0.633 | 0.358 | 9 |
-| castle-P19 | 19/19 | 6861 | 0.566 | 0.353 | 25 |
-| castle-P30 | 30/30 | 13015 | 0.562 | 0.335 | 35 |
-| entry-P10 | 10/10 | 5193 | 0.500 | 0.271 | 14 |
-| fountain-P11 | 11/11 | 6331 | 0.569 | 0.259 | 13 |
+**Key implementation details:**
 
-Reprojection RMSE measures self-consistency, **not** 3D accuracy. These numbers are not comparable
-with the error printed by the upstream script, which uses a different formula.
+- Analytical Jacobians for camera poses and 3D landmarks.
+- Rotation updates on SO(3) using the exponential map.
+- Levenberg–Marquardt damping for nonlinear optimization.
+- Robust Huber loss with iteratively reweighted least squares.
+- Block-structured normal equation construction.
+- Schur complement reduction for camera and landmark optimization.
+- Finite-difference validation of analytical Jacobians.
 
-## Accuracy against ground truth (synthetic)
+**Implementation:** `mvrecon/bundle_torch.py`
 
-8 cameras, 200 points, median of 5 seeds. Centre error is in scene units.
+### 3.3 SciPy Optimization Baseline
 
-| noise (px) | outliers | method | rotation err (deg) | centre err |
-|---|---|---|---|---|
-| 0.5 | 0% | initial guess | 0.824 | 0.0771 |
+Developed a separate SciPy-based sparse bundle adjustment implementation to establish a comparison baseline.
+
+Both implementations optimize camera parameters and 3D landmarks by minimizing reprojection error.
+
+---
+
+## 4. Mathematical Foundations
+
+Bundle adjustment jointly optimizes camera poses and 3D landmarks by minimizing image-space reprojection error.
+
+### 4.1 Reprojection Error
+
+\[
+\min_{\{R_i,t_i\},\{X_j\}}
+\sum_{(i,j)}
+\rho\left(
+\left\|
+\pi(K(R_iX_j+t_i))-x_{ij}
+\right\|
+\right)
+\]
+
+Where:
+
+- \(R_i\): Camera rotation matrix.
+- \(t_i\): Camera translation vector.
+- \(X_j\): 3D landmark coordinates.
+- \(K\): Camera intrinsic matrix.
+- \(x_{ij}\): Observed image coordinates.
+- \(\pi\): Perspective projection function.
+- \(\rho\): Robust loss function.
+
+### 4.2 Rotation Optimization on SO(3)
+
+Camera rotations are updated using the exponential map:
+
+\[
+R_{\text{new}}=\exp([\omega]_\times)R
+\]
+
+This provides a locally valid rotation update without directly optimizing unconstrained rotation matrix entries.
+
+### 4.3 Robust Huber Loss
+
+Incorrect feature correspondences can introduce large reprojection errors.
+
+The PyTorch implementation supports Huber loss to reduce the influence of outlier observations during optimization.
+
+### 4.4 Schur Complement Optimization
+
+The normal equations are partitioned into camera and landmark variables:
+
+\[
+\begin{bmatrix}
+U&W\\
+W^T&V
+\end{bmatrix}
+\begin{bmatrix}
+\delta_c\\
+\delta_p
+\end{bmatrix}
+=
+-\begin{bmatrix}
+g_c\\
+g_p
+\end{bmatrix}
+\]
+
+Here, \(U\), \(V\), and \(W\) represent the camera, landmark, and camera-landmark blocks.
+
+Eliminating the landmark updates gives the reduced camera system:
+
+\[
+(U-WV^{-1}W^T)\delta_c
+=
+-g_c+WV^{-1}g_p
+\]
+
+The landmark updates are subsequently recovered through back-substitution.
+
+This exploits the block structure of bundle adjustment and reduces the dimensionality of the primary linear system.
+
+### 4.5 Gauge Fixing
+
+The first camera is fixed to remove the global rigid transformation ambiguity.
+
+---
+
+## 5. Experimental Results
+
+### 5.1 Real-World Multi-view Reconstruction
+
+Evaluated the SciPy bundle adjustment implementation on six real image datasets.
+
+**Experimental configuration:**
+
+- SIFT feature extraction at half image resolution.
+- Up to 4,000 features per image.
+- Single CPU core.
+- Reprojection RMSE measured before and after bundle adjustment.
+
+| Dataset | Cameras | 3D Points | RMSE Before (px) | RMSE After (px) | Time (s) |
+|---|---:|---:|---:|---:|---:|
+| GustavIIAdolf | 57 | 18,781 | 0.858 | 0.444 | 69 |
+| Herz-Jesus-P8 | 8 | 3,755 | 0.633 | 0.358 | 9 |
+| castle-P19 | 19 | 6,861 | 0.566 | 0.353 | 25 |
+| castle-P30 | 30 | 13,015 | 0.562 | 0.335 | 35 |
+| entry-P10 | 10 | 5,193 | 0.500 | 0.271 | 14 |
+| fountain-P11 | 11 | 6,331 | 0.569 | 0.259 | 13 |
+
+Bundle adjustment reduced reprojection RMSE across all six evaluated datasets.
+
+**Evaluation note:** Reprojection RMSE measures image-space consistency and should not be interpreted as absolute 3D reconstruction accuracy. The benchmark values use the evaluation implementation included in this repository.
+
+### 5.2 Synthetic Ground-Truth Evaluation
+
+Evaluated camera pose estimation using synthetic scenes containing:
+
+- 8 cameras.
+- 200 3D landmarks.
+- Multiple image noise levels.
+- Controlled outlier observations.
+- Median results across five random seeds.
+
+| Noise (px) | Outliers | Method | Rotation Error (°) | Centre Error |
+|---|---:|---|---:|---:|
+| 0.5 | 0% | Initial Estimate | 0.824 | 0.0771 |
 | 0.5 | 0% | SciPy (L2) | 0.020 | 0.0026 |
 | 1.0 | 0% | SciPy (L2) | 0.040 | 0.0052 |
 | 0.5 | 5% | SciPy (L2) | 0.163 | 0.0251 |
 
-Doubling pixel noise roughly doubles pose error. With 5% wrong matches, plain least squares gets
-about 8× worse in rotation and 10× in position, which is why the PyTorch solver has a Huber option.
-Run `python -m experiments.synthetic` to reproduce and to compare both solvers.
+The experiments demonstrate how measurement noise and incorrect correspondences affect camera pose estimation.
 
-One detail: alignment to ground truth takes its rotation from camera orientations, because camera
-centres alone cannot fix the roll of a straight camera path.
+The custom PyTorch solver additionally supports Huber robust loss to improve resistance to outlier observations.
 
-## Run
+Run the synthetic experiment to reproduce the results and compare both optimization implementations.
+
+---
+
+## 6. Installation and Setup
+
+### Prerequisites
+
+- Python 3.10+
+- NumPy
+- SciPy
+- OpenCV
+- PyTorch
+- pytest
+
+### Clone the Repository
 
 ```bash
-pip install -r requirements.txt pytest torch
+git clone https://github.com/devloperdevesh/sfm-bundle-adjustment-pytorch.git
+
+cd sfm-bundle-adjustment-pytorch
+```
+
+### Install Dependencies
+
+```bash
+pip install -r requirements.txt
+
+pip install pytest torch
+```
+
+### Run Tests
+
+```bash
 pytest -q
+```
+
+---
+
+## 7. Running Experiments
+
+### Synthetic Optimization Experiments
+
+```bash
 python -m experiments.synthetic
 ```
 
-For real data, copy the image folders from the upstream repo's `Datasets/` into `data/`
-(the `K.txt` files are already there):
+This experiment evaluates camera pose recovery against synthetic ground truth and compares the SciPy and PyTorch optimization implementations.
+
+### Run Multi-view Reconstruction
+
+Place the required image folders from the upstream dataset inside the corresponding `data/` directory.
+
+Camera intrinsic matrices are already provided in the repository.
 
 ```bash
-python run.py data/fountain-P11 --ba torch   # writes results/fountain-P11.ply
-python benchmark.py                          # SciPy table above
+python run.py data/fountain-P11 --ba torch
 ```
 
-## Layout
+The reconstructed sparse point cloud is exported as:
 
-| path | contents |
+```text
+results/fountain-P11.ply
+```
+
+### Run Real Dataset Benchmarks
+
+```bash
+python benchmark.py
+```
+
+---
+
+## 8. Repository Structure
+
+```text
+sfm-bundle-adjustment-pytorch/
+│
+├── .github/
+│   └── workflows/
+│       └── test.yml
+│
+├── data/
+│   ├── GustavIIAdolf/
+│   ├── Herz-Jesus-P8/
+│   ├── castle-P19/
+│   ├── castle-P30/
+│   ├── entry-P10/
+│   └── fountain-P11/
+│
+├── experiments/
+│   └── synthetic.py
+│
+├── mvrecon/
+│   ├── geometry.py
+│   ├── pipeline.py
+│   ├── bundle.py
+│   ├── bundle_torch.py
+│   └── evaluate.py
+│
+├── tests/
+│   ├── test_bundle_torch.py
+│   ├── test_evaluate.py
+│   └── test_geometry.py
+│
+├── upstream/
+│   └── sfm.py
+│
+├── benchmark.py
+├── run.py
+├── requirements.txt
+├── pyproject.toml
+└── README.md
+```
+
+### Module Responsibilities
+
+| Module | Description |
 |---|---|
-| `mvrecon/geometry.py` | projection, triangulation, point filtering |
-| `mvrecon/pipeline.py` | matching, incremental registration, PLY export |
-| `mvrecon/bundle.py` | SciPy sparse bundle adjustment |
-| `mvrecon/bundle_torch.py` | PyTorch LM + Schur complement |
-| `mvrecon/evaluate.py` | similarity alignment and pose errors |
-| `experiments/`, `tests/` | ground-truth study and tests |
+| `geometry.py` | Camera projection, triangulation, and geometric filtering |
+| `pipeline.py` | Feature matching, incremental registration, and PLY export |
+| `bundle.py` | SciPy sparse bundle adjustment |
+| `bundle_torch.py` | Custom PyTorch LM solver with Schur complement |
+| `evaluate.py` | Similarity alignment and camera pose evaluation |
+| `experiments/` | Synthetic experiments and benchmark evaluation |
+| `tests/` | Automated geometry and optimization tests |
 
-## Limitations and next steps
+---
 
-- Only neighbouring images are matched, so there is no loop closure.
-- The Schur solver stores the camera-point block densely; large scenes need a sparse version.
-- No lens distortion, no dense reconstruction.
-- Ground-truth accuracy is measured on synthetic data only, not yet on surveyed scans.
+## 9. Testing and Reproducibility
 
-## Attribution
+The repository includes automated tests for:
 
-Builds on [Abhishek-Aditya-bs/MultiView-3D-Reconstruction](https://github.com/Abhishek-Aditya-bs/MultiView-3D-Reconstruction)
-(MIT, © 2022 Abhishek Aditya BS); the original script is kept unchanged in `upstream/sfm.py`.
-The rewrite, solvers, tests and experiments are by Devesh Chauhan (devloperdevesh) with AI assistance.
+- Camera geometry and projection.
+- 3D triangulation.
+- Bundle adjustment.
+- Optimization evaluation.
+- Analytical Jacobian validation against finite differences.
+
+Execute the complete test suite:
+
+```bash
+pytest -q
+```
+
+---
+
+## 10. Limitations and Future Work
+
+### Current Limitations
+
+- Feature matching is currently restricted to neighbouring images; loop closure is not implemented.
+- The current Schur solver stores the camera-landmark coupling block densely.
+- Lens distortion correction is not implemented.
+- Dense reconstruction is outside the current implementation.
+- Absolute reconstruction accuracy has not yet been evaluated against surveyed real-world scans.
+
+### Potential Research Directions
+
+- Sparse Schur complement optimization for larger scenes.
+- Loop closure and global multi-view consistency.
+- Dense point cloud reconstruction.
+- Camera calibration and lens distortion correction.
+- Semantic 3D scene understanding.
+- Integration with multimodal spatial perception systems.
+
+---
+
+## 11. Attribution
+
+This project builds upon the original implementation:
+
+[Abhishek-Aditya-bs/MultiView-3D-Reconstruction](https://github.com/Abhishek-Aditya-bs/MultiView-3D-Reconstruction)
+
+The upstream project is licensed under MIT (Copyright 2022 Abhishek Aditya BS). The original script is preserved in `upstream/sfm.py`.
+
+The reconstruction pipeline extensions, bundle adjustment implementations, tests, and experiments are developed by **Devesh Chauhan (@devloperdevesh)** with AI assistance.
+
+---
+
+## 12. Author
+
+**Devesh Chauhan**
+
+- GitHub: https://github.com/devloperdevesh
+- LinkedIn: https://www.linkedin.com/in/devesh-chauhan-6b5691308/
+- LeetCode: https://leetcode.com/u/devloperdevesh/
+
+**Technical Interests:** Machine Learning, 3D Computer Vision, Multi-view Geometry, PyTorch, Geometric Optimization, and Spatial Intelligence.
+
+**Project Repository:** https://github.com/devloperdevesh/sfm-bundle-adjustment-pytorch
